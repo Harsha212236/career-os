@@ -1,13 +1,20 @@
 import json
 import os
 import time
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from pathlib import Path
 from typing import List
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
+from urllib.parse import urlparse
 
+import bcrypt
+import jwt
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.requests import Request as StarletteRequest
+from fastapi.responses import JSONResponse
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -17,23 +24,114 @@ from sqlalchemy.orm import Session, declarative_base, sessionmaker
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+# ---- Database (PostgreSQL on Render, SQLite fallback for local dev) ----
+DATABASE_URL = os.getenv(
+    "DATABASE_URL", f"sqlite:///{BASE_DIR / 'career_os.db'}"
+)
+_sqlite_fallback = DATABASE_URL.startswith("sqlite")
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False} if _sqlite_fallback else {},
+    pool_pre_ping=True,
+)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+Base = declarative_base()
+
+# ---- Auth configuration (secure single-user login) ----
+SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "10080"))
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+ADMIN_PASSWORD_HASH = os.getenv("ADMIN_PASSWORD_HASH", "")
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"), hashed_password.encode("utf-8")
+        )
+    except Exception:
+        return False
+
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def create_access_token(subject: str) -> str:
+    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    return jwt.encode(
+        {"sub": subject, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM
+    )
+
+
+def decode_access_token(token: str):
+    return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+
+
 app = FastAPI(title="Career OS API")
+
+
+def _cors_headers_for(request: StarletteRequest) -> dict:
+    origin = request.headers.get("origin", "*")
+    return {
+        "access-control-allow-origin": origin,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-methods": "*",
+        "access-control-allow-headers": "*",
+    }
+
+
+# ---- Authentication middleware ----
+_PUBLIC_PATHS = {"/", "/auth/login", "/auth/logout", "/favicon.ico"}
+
+
+def _is_public_path(path: str) -> bool:
+    if path in _PUBLIC_PATHS:
+        return True
+    return path.startswith("/docs") or path.startswith("/openapi") or path.startswith("/redoc")
+
+
+@app.middleware("http")
+async def auth_middleware(request: StarletteRequest, call_next):
+    if _is_public_path(request.url.path):
+        return await call_next(request)
+    authorization = request.headers.get("authorization")
+    if not authorization or not authorization.startswith("Bearer "):
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Not authenticated"},
+            headers=_cors_headers_for(request),
+        )
+    token = authorization.split(" ", 1)[1]
+    try:
+        decode_access_token(token)
+    except Exception:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Invalid or expired token"},
+            headers=_cors_headers_for(request),
+        )
+    return await call_next(request)
+
+
+# ---- CORS (outermost so auth responses still receive CORS headers) ----
+_cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-DATABASE_URL = f"sqlite:///{BASE_DIR / 'career_os.db'}"
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
-)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-Base = declarative_base()
 
 
 class Profile(Base):
@@ -103,6 +201,42 @@ class WeeklyReview(Base):
     week_start = Column(String, nullable=False)
     week_end = Column(String, nullable=False)
     content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Resume(Base):
+    __tablename__ = "resume"
+    id = Column(Integer, primary_key=True, index=True)
+    headline = Column(String, default="")
+    summary = Column(Text, default="")
+    education = Column(Text, default="")
+    experience = Column(Text, default="")
+    projects = Column(Text, default="")
+    skills = Column(Text, default="")
+    links = Column(Text, default="")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class GitHubScan(Base):
+    __tablename__ = "github_scans"
+    id = Column(Integer, primary_key=True, index=True)
+    repo_url = Column(String, nullable=False)
+    full_name = Column(String, default="")
+    report = Column(Text, nullable=False)
+    scanned_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Internship(Base):
+    __tablename__ = "internships"
+    id = Column(Integer, primary_key=True, index=True)
+    company = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    location = Column(String, default="")
+    url = Column(String, default="")
+    applied_on = Column(String, default="")
+    follow_up = Column(String, default="")
+    status = Column(String, default="saved", nullable=False)
+    notes = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -191,6 +325,33 @@ class MilestoneUpdate(BaseModel):
     completed: bool
 
 
+
+class ResumeData(BaseModel):
+    headline: str = ""
+    summary: str = ""
+    education: str = ""
+    experience: str = ""
+    projects: str = ""
+    skills: str = ""
+    links: str = ""
+
+
+class InternshipCreate(BaseModel):
+    company: str = Field(min_length=1, max_length=120)
+    role: str = Field(min_length=1, max_length=160)
+    location: str = ""
+    url: str = ""
+    applied_on: str = ""
+    follow_up: str = ""
+    status: str = "saved"
+    notes: str = ""
+
+
+class InternshipUpdate(BaseModel):
+    status: str | None = None
+    follow_up: str | None = None
+    notes: str | None = None
+
 def get_db():
     db = SessionLocal()
     try:
@@ -270,6 +431,37 @@ def generate_with_retry(client, model, contents, system_instruction, attempts=2)
 @app.get("/")
 def home():
     return {"message": "Career OS backend is running!"}
+
+
+@app.post("/auth/login")
+def login(data: dict):
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Username and password are required.")
+    if not ADMIN_PASSWORD_HASH and not ADMIN_PASSWORD:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin login is not configured. Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in the backend environment.",
+        )
+    if username != ADMIN_USERNAME:
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    if ADMIN_PASSWORD_HASH and not verify_password(password, ADMIN_PASSWORD_HASH):
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    if ADMIN_PASSWORD and not ADMIN_PASSWORD_HASH and password != ADMIN_PASSWORD:
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    token = create_access_token(ADMIN_USERNAME)
+    return {"access_token": token, "token_type": "bearer", "username": ADMIN_USERNAME}
+
+
+@app.post("/auth/logout")
+def logout():
+    return {"message": "Logged out."}
+
+
+@app.get("/auth/me")
+def current_user():
+    return {"username": ADMIN_USERNAME, "authenticated": True}
 
 
 @app.get("/profile")
@@ -405,6 +597,11 @@ def send_chat_message(data: ChatRequest, db: Session = Depends(get_db)):
         for item in mission_rows
     ) or "No daily missions have been loaded yet."
 
+    resume_record = db.query(Resume).first()
+    resume_context = {key: getattr(resume_record, key) or "" for key in ["headline", "summary", "education", "experience", "projects", "skills", "links"]} if resume_record else {}
+    application_context = [internship_payload(item) for item in db.query(Internship).order_by(Internship.created_at.desc()).limit(20).all()]
+    github_context = [json.loads(item.report) for item in db.query(GitHubScan).order_by(GitHubScan.scanned_at.desc()).limit(5).all()]
+
     system_instruction = f"""
 You are the AI Career Mentor inside Career OS.
 Be practical, honest, specific, and concise. Do not flatter the user or invent
@@ -423,6 +620,12 @@ CURRENT LEARNING ROADMAP AND MISSION STATUS:
 
 PROJECT CONTEXT:
 {json.dumps([{"title": row.title, "status": row.status, "target_date": row.target_date, "milestones": [{"title": item.title, "completed": bool(item.completed)} for item in db.query(ProjectMilestone).filter(ProjectMilestone.project_id == row.id).all()]} for row in db.query(Project).all()], ensure_ascii=False)}
+RESUME CONTEXT:
+{json.dumps(resume_context, ensure_ascii=False)}
+INTERNSHIP APPLICATIONS:
+{json.dumps(application_context, ensure_ascii=False)}
+RECENT PUBLIC GITHUB ANALYSES:
+{json.dumps(github_context, ensure_ascii=False)}
 Use this progress when recommending the next learning task. Do not ask the user to repeat completed missions. Be specific about project milestones and unfinished work when relevant.
 """
 
@@ -652,3 +855,146 @@ def adapt_learning_plan(db: Session = Depends(get_db)):
     system = "You are Career OS's adaptive learning planner. Analyze actual completed and pending missions, skills, and project milestones. Recommend a realistic next 7-day plan. Do not mark tasks complete, alter records, or repeat completed tasks unless revision is justified. Clearly label priorities and explain any schedule adjustment. Keep it concise and specific."
     prompt = "Adapt the student's upcoming learning plan using only this current progress data:\n" + json.dumps(context, ensure_ascii=False, indent=2)
     return {"plan": call_gemini(prompt, system), "based_on": {"missions_completed": context["missions_completed"], "missions_total": context["missions_total"], "projects": len(context["projects"])}}
+
+
+# Career Launch Suite
+
+def internship_payload(item):
+    return {"id": item.id, "company": item.company, "role": item.role, "location": item.location or "", "url": item.url or "", "applied_on": item.applied_on or "", "follow_up": item.follow_up or "", "status": item.status, "notes": item.notes or "", "created_at": item.created_at.isoformat()}
+
+
+@app.get("/resume")
+def get_resume(db: Session = Depends(get_db)):
+    item = db.query(Resume).first()
+    if not item:
+        item = Resume()
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+    return {"headline": item.headline or "", "summary": item.summary or "", "education": item.education or "", "experience": item.experience or "", "projects": item.projects or "", "skills": item.skills or "", "links": item.links or ""}
+
+
+@app.put("/resume")
+def save_resume(data: ResumeData, db: Session = Depends(get_db)):
+    item = db.query(Resume).first()
+    if not item:
+        item = Resume()
+        db.add(item)
+    for key, value in data.model_dump().items():
+        setattr(item, key, value.strip())
+    db.commit()
+    return {"message": "Resume saved.", "resume": get_resume(db)}
+
+
+@app.get("/internships")
+def get_internships(db: Session = Depends(get_db)):
+    items = db.query(Internship).order_by(Internship.created_at.desc()).all()
+    return {"internships": [internship_payload(item) for item in items]}
+
+
+@app.post("/internships")
+def create_internship(data: InternshipCreate, db: Session = Depends(get_db)):
+    if data.status not in ["saved", "applied", "assessment", "interview", "offer", "rejected"]:
+        raise HTTPException(status_code=400, detail="Invalid application status.")
+    item = Internship(**data.model_dump())
+    item.company = item.company.strip()
+    item.role = item.role.strip()
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return internship_payload(item)
+
+
+@app.patch("/internships/{item_id}")
+def update_internship(item_id: int, data: InternshipUpdate, db: Session = Depends(get_db)):
+    item = db.query(Internship).filter(Internship.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    updates = data.model_dump(exclude_unset=True)
+    if "status" in updates and updates["status"] not in ["saved", "applied", "assessment", "interview", "offer", "rejected"]:
+        raise HTTPException(status_code=400, detail="Invalid application status.")
+    for key, value in updates.items():
+        setattr(item, key, value)
+    db.commit()
+    db.refresh(item)
+    return internship_payload(item)
+
+
+@app.delete("/internships/{item_id}")
+def delete_internship(item_id: int, db: Session = Depends(get_db)):
+    item = db.query(Internship).filter(Internship.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    db.delete(item)
+    db.commit()
+    return {"message": "Application deleted."}
+
+
+def github_api(path):
+    request = Request("https://api.github.com" + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "CareerOS"})
+    try:
+        with urlopen(request, timeout=12) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(status_code=404, detail="GitHub repository not found or not public.")
+        if exc.code == 403:
+            raise HTTPException(status_code=429, detail="GitHub API rate limit reached. Try again later.")
+        raise HTTPException(status_code=502, detail="GitHub could not complete the request.")
+    except (URLError, TimeoutError):
+        raise HTTPException(status_code=502, detail="Could not reach GitHub. Check your connection and try again.")
+
+
+@app.post("/github/analyze")
+def analyze_github(data: dict):
+    raw_url = str(data.get("url", "")).strip()
+    parsed = urlparse(raw_url)
+    if parsed.netloc.lower() not in ["github.com", "www.github.com"]:
+        raise HTTPException(status_code=400, detail="Enter a public github.com repository URL.")
+    parts = [part for part in parsed.path.strip("/").split("/") if part]
+    if len(parts) < 2:
+        raise HTTPException(status_code=400, detail="Use a repository URL such as https://github.com/owner/repository.")
+    owner, repo = parts[0], parts[1].removesuffix(".git")
+    encoded = f"/{owner}/{repo}"
+    info = github_api("/repos" + encoded)
+    languages = github_api("/repos" + encoded + "/languages")
+    commits = github_api("/repos" + encoded + "/commits?per_page=5")
+    contents = github_api("/repos" + encoded + "/contents")
+    report = {
+        "name": info.get("full_name"), "description": info.get("description") or "No repository description.",
+        "url": info.get("html_url"), "stars": info.get("stargazers_count", 0), "forks": info.get("forks_count", 0),
+        "default_branch": info.get("default_branch", "main"), "updated_at": info.get("updated_at"),
+        "languages": languages, "root_files": [item.get("name") for item in contents[:30]],
+        "recent_commits": [{"message": (item.get("commit", {}).get("message", "").splitlines() or [""])[0], "date": item.get("commit", {}).get("author", {}).get("date", "")} for item in commits],
+        "note": "This report uses public GitHub API metadata. It does not execute code, audit security, or prove code quality."
+    }
+    db = SessionLocal()
+    try:
+        db.add(GitHubScan(repo_url=raw_url, full_name=report["name"], report=json.dumps(report, ensure_ascii=False)))
+        db.commit()
+    finally:
+        db.close()
+    return report
+
+
+@app.get("/readiness")
+def career_readiness(db: Session = Depends(get_db)):
+    profile = db.query(Profile).first()
+    missions = db.query(Mission).all()
+    projects = db.query(Project).all()
+    resume = db.query(Resume).first()
+    applications = db.query(Internship).all()
+    skills = len(json.loads(profile.skills or "[]")) if profile else 0
+    completed = sum(1 for item in missions if item.completed)
+    project_count = sum(1 for item in projects if item.status == "completed")
+    has_resume = bool(resume and any([resume.summary, resume.education, resume.projects, resume.skills]))
+    parts = {
+        "career_profile": 15 if profile and profile.name and profile.target_role and profile.cgpa else 0,
+        "skills_documented": min(15, skills * 3),
+        "learning_execution": round(min(20, completed / max(len(missions), 1) * 20)),
+        "project_evidence": min(25, len(projects) * 5 + project_count * 5),
+        "resume": 15 if has_resume else 0,
+        "application_activity": min(10, len(applications) * 2),
+    }
+    total = sum(parts.values())
+    return {"score": total, "level": "Strong evidence" if total >= 75 else "Building momentum" if total >= 45 else "Early stage", "components": parts, "completed_missions": completed, "total_missions": len(missions), "projects": len(projects), "completed_projects": project_count, "applications": len(applications), "disclaimer": "A progress indicator based on data entered in Career OS, not a hiring prediction or guarantee."}

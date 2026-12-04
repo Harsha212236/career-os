@@ -996,3 +996,52 @@ footer span {
 @media (max-width: 1000px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .growth-columns { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .growth-content { padding: 25px 15px; } .growth-heading { align-items: flex-start; flex-direction: column; } .project-grid { grid-template-columns: 1fr; } .review-tools { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 500px) { .stat-grid { grid-template-columns: 1fr 1fr; } .project-form-grid { grid-template-columns: 1fr; } .project-form-grid textarea { grid-column: auto; } }
+
+
+/* Career Launch Suite */
+.launch-form{display:flex;gap:10px;align-items:center;margin-bottom:16px}.launch-form input,.launch-grid input,.launch-grid select,.launch-grid textarea,.resume-form input,.resume-form textarea,.resume-form select{width:100%;min-width:0;background:#0c0c12;border:1px solid #34303e;border-radius:8px;padding:11px 12px;color:#eee;font:inherit;font-size:11px;outline:none}.launch-form input:focus,.launch-grid input:focus,.resume-form input:focus,.resume-form textarea:focus{border-color:#9270df}.launch-report h3{font-size:12px;margin:22px 0 10px;color:#c8b2f4}.launch-report a,.launch-card a{display:inline-flex;align-items:center;gap:6px;color:#b99aff;font-size:10px;text-decoration:none}.compact-stats{margin:18px 0}.launch-tags{display:flex;flex-wrap:wrap;gap:7px}.launch-tags span{padding:7px 9px;border:1px solid #393344;border-radius:7px;background:#17151e;color:#c9c1d8;font-size:10px}.launch-row{display:flex;justify-content:space-between;gap:15px;padding:11px 0;border-top:1px solid #292933;color:#ddd;font-size:10px}.launch-row small{color:#858594;white-space:nowrap}.resume-form{display:grid;gap:14px;max-width:900px}.resume-form label,.launch-grid label{display:grid;gap:7px;color:#a9a3b5;font-size:10px}.resume-form textarea,.launch-grid textarea{resize:vertical;line-height:1.6}.launch-actions{display:flex;gap:9px;flex-wrap:wrap}.internship-form{margin-bottom:16px}.launch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}.launch-grid textarea{grid-column:1/-1}.launch-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.launch-card{min-width:0}.readiness-hero{display:flex;justify-content:space-between;align-items:center;max-width:700px;margin-bottom:15px}.readiness-hero span{display:block;color:#9d91b2;font-size:9px;letter-spacing:1px}.readiness-hero strong{display:block;font-size:48px;margin-top:8px}.readiness-hero strong small{font-size:15px;color:#777}.readiness-hero p{color:#b99aff;font-size:11px}.readiness-ring{width:120px;height:120px;border-radius:50%;display:grid;place-items:center}.readiness-ring div{width:94px;height:94px;border-radius:50%;display:grid;place-items:center;background:#17151e;color:#e8ddff;font-size:22px;font-weight:800}.readiness-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:900px}.readiness-item>div:first-child{display:flex;justify-content:space-between;gap:10px;text-transform:capitalize;font-size:10px;margin-bottom:12px}.readiness-item span{color:#a991d5}.launch-report .section-title{align-items:flex-start}@media(max-width:700px){.launch-form{align-items:stretch;flex-direction:column}.launch-grid,.launch-list,.readiness-grid{grid-template-columns:1fr}.readiness-hero{align-items:flex-start}}
+
+/* Login page */
+.login-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: #0b0b10;
+}
+.login-panel {
+  width: 100%;
+  max-width: 400px;
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  align-items: center;
+}
+.login-panel .logo {
+  margin-bottom: 0;
+  justify-content: center;
+}
+.login-panel h2 {
+  margin: 10px 0 6px;
+  font-size: 22px;
+  text-align: center;
+}
+.login-panel .muted-copy {
+  text-align: center;
+  font-size: 11px;
+  color: #777787;
+  margin: 6px 0 0;
+}
+.login-panel .login-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.login-panel .field {
+  width: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

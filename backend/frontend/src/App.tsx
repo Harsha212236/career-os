@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   LayoutDashboard,
@@ -28,10 +28,32 @@ import {
   CalendarCheck,
   RefreshCw,
   FolderPlus,
+  FileText,
+  Briefcase,
+  Activity,
+  ExternalLink,
+  Search,
+  Download,
 } from "lucide-react";
 import "./App.css";
 
-const API = "http://127.0.0.1:8000";
+const API = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+
+// ---- Authentication ----
+let onUnauthenticated: () => void = () => {};
+
+async function apiRequest(input: RequestInfo | URL, init?: RequestInit) {
+  const token = localStorage.getItem("token") || "";
+  const headers: Record<string, string> = {
+    ...(init?.headers as Record<string, string> || {}),
+  };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const response = await fetch(input, { ...init, headers });
+  if (response.status === 401) {
+    onUnauthenticated();
+  }
+  return response;
+}
 
 type Profile = {
   name: string;
@@ -101,7 +123,7 @@ const emptyProfile: Profile = {
   skills: []
 };
 
-function ArrowRightIcon() { return <span className="arrow-right">→</span>; }
+function ArrowRightIcon() { return <span className="arrow-right">â†’</span>; }
 
 function App() {
   const [profile, setProfile] = useState<Profile>(emptyProfile);
@@ -110,7 +132,7 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [page, setPage] = useState<"overview" | "profile" | "mentor" | "missions" | "projects" | "review">("overview");
+  const [page, setPage] = useState<"overview" | "profile" | "mentor" | "missions" | "projects" | "review" | "github" | "resume" | "internships" | "readiness">("overview");
   const [missions, setMissions] = useState<Mission[]>([]);
   const [missionLoading, setMissionLoading] = useState(false);
   const [missionError, setMissionError] = useState("");
@@ -132,15 +154,30 @@ function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [githubUrl, setGithubUrl] = useState("");
+  const [githubReport, setGithubReport] = useState<any>(null);
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubError, setGithubError] = useState("");
+  const [resume, setResume] = useState({ headline: "", summary: "", education: "", experience: "", projects: "", skills: "", links: "" });
+  const [resumeMessage, setResumeMessage] = useState("");
+  const [internships, setInternships] = useState<any[]>([]);
+  const [internshipForm, setInternshipForm] = useState({ company: "", role: "", location: "", url: "", applied_on: "", follow_up: "", status: "saved", notes: "" });
+  const [readiness, setReadiness] = useState<any>(null);
+  const [launchError, setLaunchError] = useState("");
+  const [authenticated, setAuthenticated] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     async function loadData() {
       try {
         const [profileResponse, historyResponse, missionResponse] = await Promise.all([
-          fetch(`${API}/profile`),
-          fetch(`${API}/chat/history`),
-          fetch(`${API}/missions`)
+          apiRequest(`${API}/profile`),
+          apiRequest(`${API}/chat/history`),
+          apiRequest(`${API}/missions`)
         ]);
 
         if (!profileResponse.ok) throw new Error("Could not load profile.");
@@ -157,11 +194,15 @@ function App() {
           setChatMessages(historyData.messages || []);
         }
         const [projectResponse, overviewResponse, reviewResponse] = await Promise.all([
-          fetch(`${API}/projects`), fetch(`${API}/overview`), fetch(`${API}/reviews`)
+          apiRequest(`${API}/projects`), apiRequest(`${API}/overview`), apiRequest(`${API}/reviews`)
         ]);
         if (projectResponse.ok) setProjects((await projectResponse.json()).projects || []);
         if (overviewResponse.ok) setOverview(await overviewResponse.json());
         if (reviewResponse.ok) setReviews((await reviewResponse.json()).reviews || []);
+        const [resumeResponse, internshipResponse, readinessResponse] = await Promise.all([apiRequest(`${API}/resume`), apiRequest(`${API}/internships`), apiRequest(`${API}/readiness`)]);
+        if (resumeResponse.ok) setResume(await resumeResponse.json());
+        if (internshipResponse.ok) setInternships((await internshipResponse.json()).internships || []);
+        if (readinessResponse.ok) setReadiness(await readinessResponse.json());
       } catch {
         setError("Backend unavailable. Make sure the Python server is running.");
       } finally {
@@ -171,6 +212,38 @@ function App() {
 
     loadData();
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    async function initAuth() {
+      onUnauthenticated = () => {
+        if (!mounted) return;
+        setAuthenticated(false);
+        localStorage.removeItem("token");
+        setLoginError("Session expired. Please sign in again.");
+      };
+      const token = localStorage.getItem("token");
+      if (!token) {
+        setAuthenticated(false);
+        return;
+      }
+      try {
+        const response = await apiRequest(`${API}/auth/me`);
+        if (mounted) setAuthenticated(response.ok);
+        if (mounted && !response.ok) localStorage.removeItem("token");
+      } catch {
+        if (mounted) {
+          setAuthenticated(false);
+          localStorage.removeItem("token");
+        }
+      }
+    }
+    initAuth();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -206,7 +279,7 @@ function App() {
     setError("");
 
     try {
-      const response = await fetch(`${API}/profile`, {
+      const response = await apiRequest(`${API}/profile`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(profile)
@@ -227,7 +300,7 @@ function App() {
     setMissionLoading(true);
     setMissionError("");
     try {
-      const response = await fetch(`${API}/missions/${mission.id}`, {
+      const response = await apiRequest(`${API}/missions/${mission.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ completed: !mission.completed })
@@ -237,7 +310,7 @@ function App() {
       setMissions(prev => prev.map(item =>
         item.id === mission.id ? { ...item, completed: data.completed } : item
       ));
-      const overviewResponse = await fetch(`${API}/overview`);
+      const overviewResponse = await apiRequest(`${API}/overview`);
       if (overviewResponse.ok) setOverview(await overviewResponse.json());
     } catch (err) {
       setMissionError(err instanceof Error ? err.message : "Could not update mission.");
@@ -257,7 +330,7 @@ function App() {
     setChatLoading(true);
 
     try {
-      const response = await fetch(`${API}/chat`, {
+      const response = await apiRequest(`${API}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text })
@@ -285,7 +358,7 @@ function App() {
     if (!window.confirm("Clear all saved mentor conversations?")) return;
 
     try {
-      const response = await fetch(`${API}/chat/history`, { method: "DELETE" });
+      const response = await apiRequest(`${API}/chat/history`, { method: "DELETE" });
       if (!response.ok) throw new Error("Could not clear chat history.");
       setChatMessages([]);
       setChatError("");
@@ -296,7 +369,7 @@ function App() {
 
   async function refreshGrowthData() {
     const [projectResponse, overviewResponse, reviewResponse] = await Promise.all([
-      fetch(`${API}/projects`), fetch(`${API}/overview`), fetch(`${API}/reviews`)
+      apiRequest(`${API}/projects`), apiRequest(`${API}/overview`), apiRequest(`${API}/reviews`)
     ]);
     if (projectResponse.ok) setProjects((await projectResponse.json()).projects || []);
     if (overviewResponse.ok) setOverview(await overviewResponse.json());
@@ -309,7 +382,7 @@ function App() {
     setProjectSaving(true);
     setProjectError("");
     try {
-      const response = await fetch(`${API}/projects`, {
+      const response = await apiRequest(`${API}/projects`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: projectTitle, description: projectDescription, target_date: projectDate })
       });
@@ -323,7 +396,7 @@ function App() {
   }
 
   async function changeProjectStatus(project: Project, status: Project["status"]) {
-    const response = await fetch(`${API}/projects/${project.id}`, {
+    const response = await apiRequest(`${API}/projects/${project.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status })
     });
     if (response.ok) await refreshGrowthData();
@@ -331,14 +404,14 @@ function App() {
 
   async function deleteProject(project: Project) {
     if (!window.confirm(`Delete ${project.title} and its milestones?`)) return;
-    const response = await fetch(`${API}/projects/${project.id}`, { method: "DELETE" });
+    const response = await apiRequest(`${API}/projects/${project.id}`, { method: "DELETE" });
     if (response.ok) await refreshGrowthData();
   }
 
   async function addMilestone(project: Project) {
     const title = (milestoneInputs[project.id] || "").trim();
     if (!title) return;
-    const response = await fetch(`${API}/projects/${project.id}/milestones`, {
+    const response = await apiRequest(`${API}/projects/${project.id}/milestones`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title })
     });
     if (response.ok) {
@@ -348,7 +421,7 @@ function App() {
   }
 
   async function toggleMilestone(project: Project, milestone: Project["milestones"][number]) {
-    const response = await fetch(`${API}/projects/${project.id}/milestones/${milestone.id}`, {
+    const response = await apiRequest(`${API}/projects/${project.id}/milestones/${milestone.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ completed: !milestone.completed })
     });
     if (response.ok) await refreshGrowthData();
@@ -357,7 +430,7 @@ function App() {
   async function generateReview() {
     setReviewLoading(true); setReviewError("");
     try {
-      const response = await fetch(`${API}/reviews/generate`, { method: "POST" });
+      const response = await apiRequest(`${API}/reviews/generate`, { method: "POST" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not generate review.");
       setReviews(prev => [data, ...prev]);
@@ -370,7 +443,7 @@ function App() {
   async function adaptPlan() {
     setAdaptLoading(true); setReviewError(""); setAdaptivePlan("");
     try {
-      const response = await fetch(`${API}/planning/adapt`, { method: "POST" });
+      const response = await apiRequest(`${API}/planning/adapt`, { method: "POST" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not adapt the plan.");
       setAdaptivePlan(data.plan || "No plan returned.");
@@ -379,8 +452,117 @@ function App() {
     } finally { setAdaptLoading(false); }
   }
 
+  async function analyzeGithub(event: FormEvent) {
+    event.preventDefault(); setGithubLoading(true); setGithubError(""); setGithubReport(null);
+    try { const response = await apiRequest(`${API}/github/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: githubUrl }) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || "Analysis failed."); setGithubReport(data); }
+    catch (err) { setGithubError(err instanceof Error ? err.message : "Could not analyze repository."); }
+    finally { setGithubLoading(false); }
+  }
+
+  async function saveResume(event?: FormEvent) {
+    event?.preventDefault(); setResumeMessage(""); setLaunchError("");
+    try { const response = await apiRequest(`${API}/resume`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(resume) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || "Could not save resume."); setResume(data.resume); setResumeMessage("Resume saved."); }
+    catch (err) { setLaunchError(err instanceof Error ? err.message : "Could not save resume."); }
+  }
+
+  async function addInternship(event: FormEvent) {
+    event.preventDefault(); setLaunchError("");
+    try { const response = await apiRequest(`${API}/internships`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(internshipForm) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || "Could not save application."); setInternships(prev => [data, ...prev]); setInternshipForm({ company: "", role: "", location: "", url: "", applied_on: "", follow_up: "", status: "saved", notes: "" }); const rr = await apiRequest(`${API}/readiness`); if (rr.ok) setReadiness(await rr.json()); }
+    catch (err) { setLaunchError(err instanceof Error ? err.message : "Could not save application."); }
+  }
+
+  async function changeInternship(item: any, updates: any) {
+    const response = await apiRequest(`${API}/internships/${item.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(updates) });
+    if (response.ok) setInternships(prev => prev.map(row => row.id === item.id ? { ...row, ...updates } : row));
+  }
+
+  async function removeInternship(item: any) {
+    if (!window.confirm(`Delete ${item.company} application?`)) return;
+    const response = await apiRequest(`${API}/internships/${item.id}`, { method: "DELETE" });
+    if (response.ok) { setInternships(prev => prev.filter(row => row.id !== item.id)); const rr = await apiRequest(`${API}/readiness`); if (rr.ok) setReadiness(await rr.json()); }
+  }
+
+  function printResume() {
+    const safe = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] || char));
+    const sections = [["PROFILE", resume.summary], ["EDUCATION", resume.education], ["EXPERIENCE", resume.experience], ["PROJECTS", resume.projects], ["SKILLS", resume.skills], ["LINKS", resume.links]].filter(row => row[1].trim());
+    const win = window.open("", "_blank"); if (!win) { setLaunchError("Allow pop-ups to export your resume."); return; }
+    win.document.write(`<html><head><title>Resume</title><style>body{font-family:Arial,sans-serif;color:#222;max-width:800px;margin:40px auto;line-height:1.5}h1{margin-bottom:4px}h2{font-size:14px;border-bottom:1px solid #bbb;padding-bottom:5px;margin-top:24px}p{white-space:pre-wrap;margin:8px 0}@media print{body{margin:18mm}}</style></head><body><h1>${safe(profile.name || "Your Name")}</h1><strong>${safe(resume.headline)}</strong><p>${safe(profile.college)} Â· ${""}</p>${sections.map(row => `<h2>${row[0]}</h2><p>${safe(row[1])}</p>`).join("")}<script>window.onload=()=>window.print()<\/script></body></html>`); win.document.close();
+  }
+
+  async function refreshReadiness() { const response = await apiRequest(`${API}/readiness`); if (response.ok) setReadiness(await response.json()); }
+
+  async function login(event: FormEvent) {
+    event.preventDefault();
+    setLoginError("");
+    setLoggingIn(true);
+    try {
+      const response = await apiRequest(`${API}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Login failed.");
+      localStorage.setItem("token", data.access_token);
+      setAuthenticated(true);
+      setLoginError("");
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Login failed.");
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  function logout() {
+    localStorage.removeItem("token");
+    setAuthenticated(false);
+    setUsername("");
+    setPassword("");
+    setLoginError("");
+  }
+
   if (loading) {
     return <div className="loading">Loading Career OS...</div>;
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="app login-page">
+        <div className="login-panel">
+          <div className="logo">
+            <div className="logo-icon">C</div>
+            <span>CAREER OS</span>
+          </div>
+          <h2>Sign in to Career OS</h2>
+          {loginError && <div className="error-message">{loginError}</div>}
+          <form className="login-form" onSubmit={login}>
+            <div className="field">
+              <label>Username</label>
+              <input
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label>Password</label>
+              <input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                required
+              />
+            </div>
+            <button className="save-button" disabled={loggingIn}>
+              {loggingIn ? "Signing in..." : "Sign in"}
+            </button>
+          </form>
+          <p className="muted-copy">
+            Access is restricted to the configured admin account.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -402,7 +584,10 @@ function App() {
           >
             <UserRound size={19} /> My Profile
           </button>
-          <button className="nav-item">
+          <button
+            className={`nav-item ${page === "profile" ? "active" : ""}`}
+            onClick={() => setPage("profile")}
+          >
             <Code size={19} /> My Skills
           </button>
           <button className={`nav-item ${page === "projects" ? "active" : ""}`} onClick={() => setPage("projects")}>
@@ -417,9 +602,10 @@ function App() {
           <button className={`nav-item ${page === "review" ? "active" : ""}`} onClick={() => setPage("review")}>
             <CalendarCheck size={19} /> Weekly Review
           </button>
-          <button className="nav-item">
-            <GitBranch size={19} /> GitHub
-          </button>
+          <button className={`nav-item ${page === "github" ? "active" : ""}`} onClick={() => setPage("github")}><GitBranch size={19} /> GitHub Analyzer</button>
+          <button className={`nav-item ${page === "resume" ? "active" : ""}`} onClick={() => setPage("resume")}><FileText size={19} /> Resume Builder</button>
+          <button className={`nav-item ${page === "internships" ? "active" : ""}`} onClick={() => setPage("internships")}><Briefcase size={19} /> Internships</button>
+          <button className={`nav-item ${page === "readiness" ? "active" : ""}`} onClick={() => setPage("readiness")}><Activity size={19} /> Readiness</button>
           <button
             className={`nav-item ${page === "mentor" ? "active" : ""}`}
             onClick={() => setPage("mentor")}
@@ -431,6 +617,9 @@ function App() {
         <div className="sidebar-bottom">
           <button className="nav-item">
             <Settings size={19} /> Settings
+          </button>
+          <button className="nav-item" onClick={logout} title="Sign out">
+            Sign out
           </button>
           <div className="profile-mini">
             <div className="avatar">
@@ -448,7 +637,7 @@ function App() {
         <header className="topbar">
           <div>
             <span className="breadcrumb">Workspace / </span>
-            <strong>{{ overview: "Overview", profile: "My Profile", missions: "Daily Missions", projects: "Project Tracker", review: "Weekly Review", mentor: "AI Career Mentor" }[page]}</strong>
+            <strong>{{ overview: "Overview", profile: "My Profile", missions: "Daily Missions", projects: "Project Tracker", review: "Weekly Review", mentor: "AI Career Mentor", github: "GitHub Analyzer", resume: "Resume Builder", internships: "Internship Tracker", readiness: "Career Readiness" }[page]}</strong>
           </div>
           <Bell size={19} />
         </header>
@@ -467,7 +656,7 @@ function App() {
             </div>
             <div className="growth-columns">
               <div className="growth-panel"><div className="section-title"><div><h2>Current projects</h2><p>Pick up where you left off.</p></div><button onClick={() => setPage("projects")}>View all <ArrowRightIcon /></button></div>
-                {projects.length ? projects.slice(0, 3).map(project => <div className="overview-project" key={project.id}><div><strong>{project.title}</strong><span>{project.status.replace("_", " ")}</span></div><div className="progress-track"><div style={{ width: `${project.progress}%` }} /></div><small>{project.progress}% · {project.completed_milestones}/{project.total_milestones} milestones</small></div>) : <div className="empty-state">No projects yet. Create your first project to start tracking real work.</div>}
+                {projects.length ? projects.slice(0, 3).map(project => <div className="overview-project" key={project.id}><div><strong>{project.title}</strong><span>{project.status.replace("_", " ")}</span></div><div className="progress-track"><div style={{ width: `${project.progress}%` }} /></div><small>{project.progress}% Â· {project.completed_milestones}/{project.total_milestones} milestones</small></div>) : <div className="empty-state">No projects yet. Create your first project to start tracking real work.</div>}
               </div>
               <div className="growth-panel"><div className="section-title"><div><h2>Quick actions</h2><p>Keep the momentum going.</p></div></div>
                 <button className="quick-action" onClick={() => setPage("missions")}><Target size={18}/><span><strong>Continue daily missions</strong><small>Follow your four-week learning path</small></span><ArrowRightIcon /></button>
@@ -614,7 +803,7 @@ function App() {
               </div>
             </div>
 
-            <footer>CAREER OS <span>•</span> Build skills. Build projects. Build your future.</footer>
+            <footer>CAREER OS <span>â€¢</span> Build skills. Build projects. Build your future.</footer>
           </section>
         ) : page === "missions" ? (
           <section className="missions-content">
@@ -691,6 +880,19 @@ function App() {
             {reviews.map(review => <article className="review-card growth-panel" key={review.id}><div className="section-title"><div><h2>Weekly progress report</h2><p>{review.week_start} to {review.week_end}</p></div><span className="ai-badge">SAVED REVIEW</span></div><p className="review-text">{review.content}</p></article>)}
             {reviews.length === 0 && !adaptivePlan && <div className="growth-panel empty-state">No weekly reviews yet. Generate one after updating your missions and project milestones.</div>}
           </section>
+        ) : page === "github" ? (
+          <section className="growth-content">
+            <div className="growth-heading"><div><p className="eyebrow">TURN REPOSITORIES INTO EVIDENCE</p><h1>GitHub Analyzer</h1><p className="subtitle">Inspect public repository metadata, languages, structure and recent commits.</p></div></div>
+            <form className="growth-panel launch-form" onSubmit={analyzeGithub}><input value={githubUrl} onChange={e => setGithubUrl(e.target.value)} placeholder="https://github.com/username/repository" required/><button className="primary-action" disabled={githubLoading}><Search size={16}/>{githubLoading ? "Analyzing..." : "Analyze repository"}</button></form>
+            {githubError && <div className="error-message">{githubError}</div>}
+            {githubReport && <div className="growth-panel launch-report"><div className="section-title"><div><h2>{githubReport.name}</h2><p>{githubReport.description}</p></div><a href={githubReport.url} target="_blank" rel="noreferrer"><ExternalLink size={16}/> Open GitHub</a></div><div className="stat-grid compact-stats"><div className="stat-card"><span>STARS</span><strong>{githubReport.stars}</strong></div><div className="stat-card"><span>FORKS</span><strong>{githubReport.forks}</strong></div><div className="stat-card"><span>DEFAULT BRANCH</span><strong>{githubReport.default_branch}</strong></div><div className="stat-card"><span>LAST UPDATED</span><strong>{githubReport.updated_at?.slice(0,10)}</strong></div></div><h3>Languages</h3><div className="launch-tags">{Object.entries(githubReport.languages || {}).map(([name, bytes]: any) => <span key={name}>{name} Â· {bytes.toLocaleString()} bytes</span>)}</div><h3>Repository root</h3><div className="launch-tags">{(githubReport.root_files || []).map((name: string) => <span key={name}>{name}</span>)}</div><h3>Recent commits</h3>{(githubReport.recent_commits || []).map((item: any, index: number) => <div className="launch-row" key={index}><strong>{item.message}</strong><small>{item.date?.slice(0,10)}</small></div>)}<p className="muted-copy">{githubReport.note}</p></div>}
+          </section>
+        ) : page === "resume" ? (
+          <section className="growth-content"><div className="growth-heading"><div><p className="eyebrow">MAKE YOUR WORK LEGIBLE</p><h1>Resume Builder</h1><p className="subtitle">Build a clean, editable resume and export it through your browser's print-to-PDF.</p></div></div>{launchError && <div className="error-message">{launchError}</div>}{resumeMessage && <div className="success-message">{resumeMessage}</div>}<form className="growth-panel resume-form" onSubmit={saveResume}><label>Professional headline<input value={resume.headline} onChange={e => setResume({...resume, headline:e.target.value})} placeholder="CSE student | AI & Robotics"/></label><label>Profile summary<textarea rows={4} value={resume.summary} onChange={e => setResume({...resume, summary:e.target.value})} placeholder="A concise, evidence-based introduction"/></label><label>Education<textarea rows={3} value={resume.education} onChange={e => setResume({...resume, education:e.target.value})} placeholder="Degree, institution, dates, CGPA"/></label><label>Experience<textarea rows={4} value={resume.experience} onChange={e => setResume({...resume, experience:e.target.value})} placeholder="Internships, responsibilities and measurable outcomes"/></label><label>Projects<textarea rows={5} value={resume.projects} onChange={e => setResume({...resume, projects:e.target.value})} placeholder="Project name, technologies, what you built and results"/></label><label>Skills<textarea rows={3} value={resume.skills} onChange={e => setResume({...resume, skills:e.target.value})} placeholder="Python, C++, SQL..."/></label><label>Links<textarea rows={2} value={resume.links} onChange={e => setResume({...resume, links:e.target.value})} placeholder="GitHub, LinkedIn, portfolio"/></label><div className="launch-actions"><button className="primary-action" type="submit"><Save size={16}/> Save resume</button><button className="secondary-action" type="button" onClick={printResume}><Download size={16}/> Export PDF</button></div></form></section>
+        ) : page === "internships" ? (
+          <section className="growth-content"><div className="growth-heading"><div><p className="eyebrow">FROM DISCOVERY TO OFFER</p><h1>Internship Tracker</h1><p className="subtitle">Keep every application, next step and follow-up in one place.</p></div></div>{launchError && <div className="error-message">{launchError}</div>}<form className="growth-panel internship-form" onSubmit={addInternship}><div className="section-title"><div><h2>Add an opportunity</h2><p>Record the application before it disappears into a browser tab.</p></div></div><div className="launch-grid"><input placeholder="Company" required value={internshipForm.company} onChange={e=>setInternshipForm({...internshipForm,company:e.target.value})}/><input placeholder="Role" required value={internshipForm.role} onChange={e=>setInternshipForm({...internshipForm,role:e.target.value})}/><input placeholder="Location / Remote" value={internshipForm.location} onChange={e=>setInternshipForm({...internshipForm,location:e.target.value})}/><input placeholder="Job URL" value={internshipForm.url} onChange={e=>setInternshipForm({...internshipForm,url:e.target.value})}/><label>Applied on<input type="date" value={internshipForm.applied_on} onChange={e=>setInternshipForm({...internshipForm,applied_on:e.target.value})}/></label><label>Follow-up date<input type="date" value={internshipForm.follow_up} onChange={e=>setInternshipForm({...internshipForm,follow_up:e.target.value})}/></label><select value={internshipForm.status} onChange={e=>setInternshipForm({...internshipForm,status:e.target.value})}><option value="saved">Saved</option><option value="applied">Applied</option><option value="assessment">Assessment</option><option value="interview">Interview</option><option value="offer">Offer</option><option value="rejected">Rejected</option></select><textarea placeholder="Notes / next action" rows={2} value={internshipForm.notes} onChange={e=>setInternshipForm({...internshipForm,notes:e.target.value})}/></div><button className="primary-action" type="submit"><Plus size={16}/> Add application</button></form><div className="launch-list">{internships.map(item=><article className="growth-panel launch-card" key={item.id}><div className="section-title"><div><h2>{item.company}</h2><p>{item.role} Â· {item.location || "Location not specified"}</p></div><button className="icon-button" onClick={()=>removeInternship(item)}><Trash2 size={16}/></button></div><div className="launch-grid"><label>Status<select value={item.status} onChange={e=>changeInternship(item,{status:e.target.value})}><option value="saved">Saved</option><option value="applied">Applied</option><option value="assessment">Assessment</option><option value="interview">Interview</option><option value="offer">Offer</option><option value="rejected">Rejected</option></select></label><label>Follow-up<input type="date" value={item.follow_up} onChange={e=>changeInternship(item,{follow_up:e.target.value})}/></label></div>{item.notes && <p className="project-description">{item.notes}</p>}{item.url && <a href={item.url} target="_blank" rel="noreferrer">Open opportunity <ExternalLink size={13}/></a>}</article>)}{internships.length===0 && <div className="growth-panel empty-state">No applications tracked yet.</div>}</div></section>
+        ) : page === "readiness" ? (
+          <section className="growth-content"><div className="growth-heading"><div><p className="eyebrow">EVIDENCE, NOT EMPTY CONFIDENCE</p><h1>Career Readiness</h1><p className="subtitle">A transparent progress indicator based on what you have recorded in Career OS.</p></div><button className="secondary-action" onClick={refreshReadiness}><RefreshCw size={16}/> Refresh score</button></div>{readiness && <><div className="readiness-hero growth-panel"><div><span>CAREER READINESS INDEX</span><strong>{readiness.score}<small>/100</small></strong><p>{readiness.level}</p></div><div className="readiness-ring" style={{background:`conic-gradient(#a78bfa ${readiness.score*3.6}deg,#302c38 0deg)`}}><div>{readiness.score}%</div></div></div><div className="readiness-grid">{Object.entries(readiness.components || {}).map(([key,value]:any)=><div className="growth-panel readiness-item" key={key}><div><strong>{key.replaceAll("_"," ")}</strong><span>{value} points</span></div><div className="progress-track"><div style={{width:`${value/((readiness.components as Record<string,number>)[key] || 1)*100}%`}}/></div></div>)}</div><p className="muted-copy">{readiness.disclaimer}</p></>}</section>
         ) : (
           <section className="mentor-content">
             <div className="mentor-heading">
@@ -709,7 +911,7 @@ function App() {
               <div>
                 <strong>Profile context is connected</strong>
                 <span>
-                  {profile.name || "Your profile"} · {profile.target_role || "Target role not set"} · {profile.skills.length} skills
+                  {profile.name || "Your profile"} Â· {profile.target_role || "Target role not set"} Â· {profile.skills.length} skills
                 </span>
               </div>
               <button onClick={() => setPage("profile")}>Edit profile</button>
@@ -784,7 +986,7 @@ function App() {
                   <Send size={17} />
                 </button>
               </form>
-              <div className="chat-footnote">Enter to send · Shift + Enter for a new line · Conversations are saved on this device.</div>
+              <div className="chat-footnote">Enter to send Â· Shift + Enter for a new line Â· Conversations are saved on this device.</div>
             </div>
           </section>
         )}
@@ -794,3 +996,10 @@ function App() {
 }
 
 export default App;
+
+
+
+
+
+
+
